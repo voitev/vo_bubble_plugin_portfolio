@@ -1,0 +1,174 @@
+## Bubble React Plugin — Coding Rules
+
+These rules apply to every file in this project. Follow them automatically without being asked.
+
+---
+
+### 1. Never export anything from component files
+
+`dropdown_search.tsx`, `date-picker.tsx`, and any future plugin component file MUST NOT use the `export` keyword on any function, class, or variable.
+
+Vite's IIFE build assigns all named exports directly to the global name (`window.BubbleReactPlugin`), which overwrites the bridge object. Keep everything module-private.
+
+---
+
+### 2. Always use the namespaced registry pattern
+
+Every plugin file MUST register itself like this:
+
+```ts
+window.BubbleReactPlugin = window.BubbleReactPlugin || {};
+window.BubbleReactPlugin.[PluginName] = {
+  render(...) {},
+  destroy(...) {},
+};
+```
+
+The sub-key `[PluginName]` is derived from the filename in PascalCase:
+- `date-picker.tsx` → `DatePicker`
+- `dropdown_search.tsx` → `DropdownSearch`
+- `time-picker.tsx` → `TimePicker`
+
+This allows multiple plugins to coexist on the same Bubble page.
+
+---
+
+### 3. React and ReactDOM are external (CDN)
+
+Never bundle React. Every component file MUST import like this:
+
+```ts
+import React, { useEffect, useRef, useState } from "react";
+import ReactDOM from "react-dom/client";
+```
+
+Vite maps these to `window.React` / `window.ReactDOM` via `rollupOptions.globals`. The CDN scripts are loaded once in Bubble's shared header:
+
+```html
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+```
+
+---
+
+### 4. Always store `bubble` on the element in `render`
+
+```ts
+render(element: HTMLElement, properties: any, bubble: any) {
+  element._bubble = bubble;
+  // ...
+}
+```
+
+This makes `bubble.publishState` and `bubble.triggerEvent` accessible from bridge action methods (`setSelected`, `setValue`, etc.) without passing them as arguments.
+
+---
+
+### 5. Always call `publishState` + `triggerEvent` together
+
+Whenever state changes — whether from user interaction inside the component or from a bridge action — always do both:
+
+```ts
+element._bubble?.publishState?.("state_name", value);
+element._bubble?.triggerEvent?.("event_name");
+```
+
+Never call one without the other.
+
+---
+
+### 6. Parse all Bubble list properties with `parseBubbleStringArray`
+
+Bubble sends list-type properties as a `BubbleStringArray` object with `.length()` and `.get()` methods, not as a plain JS array. Always parse them with:
+
+```ts
+function parseBubbleStringArray(raw: any): string[] {
+  if (!raw) return [];
+  if (typeof raw === "object" && typeof raw.length === "function" && typeof raw.get === "function") {
+    const len = raw.length();
+    const list = raw.get(0, len);
+    return Array.isArray(list) ? list.map(String).filter(Boolean) : [];
+  }
+  if (Array.isArray(raw)) return raw.map(String).filter(Boolean);
+  return [];
+}
+```
+
+Apply this to every property that Bubble defines as "list of text".
+
+---
+
+### 7. Never overwrite `initial_value` on re-render
+
+`render` is called by Bubble on every property update, not just on first mount. Strip `initial_value` from subsequent `setState` calls so the user's selection is not reset:
+
+```ts
+render(element, properties, bubble) {
+  if (!element._store) {
+    element._store = createStore(properties); // first mount — seed initial_value
+  } else {
+    const { initial_value: _omit, ...rest } = properties;
+    element._store.setState(rest); // subsequent renders — skip initial_value
+  }
+}
+```
+
+---
+
+### 8. Use `createPortal` for all overlays
+
+Any dropdown, calendar, or popover MUST be rendered into `document.body` via `createPortal` to escape Bubble's `overflow: hidden` containers.
+
+Position the overlay using `getBoundingClientRect()` on the trigger element, with `position: fixed`. Recalculate on `scroll` and `resize` while open.
+
+---
+
+### 9. Capture computed styles before portalling
+
+`font-family`, `font-size`, `font-weight`, and `color` do not inherit across portal boundaries. Before opening a portal, capture them with:
+
+```ts
+const computed = getComputedStyle(triggerRef.current);
+```
+
+Then apply them as explicit inline styles on the portalled element.
+
+---
+
+### 10. Inline styles only — no CSS files
+
+All styles must be defined as `Record<string, React.CSSProperties>` objects within the component file. No `.css` files, no CSS modules, no Tailwind classes.
+
+---
+
+### 11. `main.tsx` uses side-effect imports only
+
+`main.tsx` imports component files purely for their side effects (bridge registration):
+
+```ts
+import "./date-picker";
+import "./dropdown_search";
+```
+
+The preview uses `window.BubbleReactPlugin.[PluginName].render(el, props, bubble)` via the `BridgePreview` component — the same API Bubble uses. This ensures the preview is always a true 1:1 simulation of the Bubble runtime.
+
+---
+
+### 12. Never modify `vite.config.ts` or `package.json` for new components
+
+These files are stable. A new component only requires:
+- A new `src/[component-name].tsx` file
+- An update to `vite.config.ts`'s `entry` field to point at the new file
+- An update to `src/main.tsx` to add a new tab to the preview
+
+---
+
+### 13. `console.warn` prefix convention
+
+All warnings inside a bridge must use the namespaced prefix:
+
+```ts
+console.warn("[BubbleReactPlugin.PluginName] message here");
+```
+
+Remove all `console.log` debug statements before committing.
